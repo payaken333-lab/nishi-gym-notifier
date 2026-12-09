@@ -1,0 +1,89 @@
+name: 見張り役
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: nishi-gym-watchdog
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 詰まりの解消と死活チェック
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          from datetime import datetime, timedelta, timezone
+
+          REPO = os.environ["REPO"]
+          TOKEN = os.environ["GH_TOKEN"]
+          NTFY_TOPIC = os.environ.get("NTFY_TOPIC")
+          JST = timezone(timedelta(hours=9))
+          API = f"https://api.github.com/repos/{REPO}"
+
+          def call(path, method="GET"):
+              req = urllib.request.Request(
+                  API + path, method=method,
+                  headers={"Authorization": f"Bearer {TOKEN}",
+                           "Accept": "application/vnd.github+json"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  body = r.read()
+                  return json.loads(body) if body else {}
+
+          def parse(ts):
+              return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+          now = datetime.now(timezone.utc)
+          runs = call("/actions/workflows/check.yml/runs?per_page=40")["workflow_runs"]
+
+          # 1) 詰まった実行を取り消す(待機10分超・実行15分超)
+          for r in runs:
+              age = (now - parse(r["created_at"])).total_seconds() / 60
+              stuck = (r["status"] in ("queued", "pending", "waiting") and age > 10) \
+                      or (r["status"] == "in_progress" and age > 15)
+              if stuck:
+                  try:
+                      call(f"/actions/runs/{r['id']}/cancel", "POST")
+                      print(f"[取消] 詰まった実行 #{r['run_number']} ({r['status']}, {age:.0f}分)を取り消しました")
+                  except Exception as e:
+                      print(f"[警告] 取り消しに失敗 #{r['run_number']}: {e}")
+                      try:
+                          call(f"/actions/runs/{r['id']}/force-cancel", "POST")
+                          print(f"[取消] 強制取り消し #{r['run_number']}")
+                      except Exception as e2:
+                          print(f"[警告] 強制取り消しも失敗: {e2}")
+
+          # 2) 最後に成功してからの経過時間を確認(夜間は判定しない)
+          jst_now = now.astimezone(JST)
+          if jst_now.hour < 6 or (jst_now.hour == 6 and jst_now.minute < 30):
+              print("[情報] 夜間・早朝のため死活チェックは行いません")
+          else:
+              oks = [r for r in runs if r["conclusion"] == "success"]
+              if oks:
+                  last = max(parse(r["updated_at"]) for r in oks)
+                  gap = (now - last).total_seconds() / 60
+              else:
+                  gap = 9999
+              print(f"[情報] 最後の成功から {gap:.0f} 分")
+              # 15分おきに動くので、30〜45分の間に1回だけ知らせる
+              if 30 <= gap < 45 and NTFY_TOPIC:
+                  msg = f"⚠️ 体育館チェックが約{gap:.0f}分間、成功していません。Actionsの画面を確認してね。"
+                  req = urllib.request.Request(
+                      f"https://ntfy.sh/{NTFY_TOPIC}", data=msg.encode("utf-8"),
+                      method="POST", headers={"Priority": "high"})
+                  urllib.request.urlopen(req, timeout=10)
+                  print("[情報] ntfyで警告を送りました")
+          PY
