@@ -44,16 +44,24 @@ BASE_URL = "https://yoyaku-nishi.growone.net/sportsnet/Welcome.cgi"
 SEEN_FILE = "seen_slots.json"
 
 JST = timezone(timedelta(hours=9))
-ACTIVE_START = dtime(6, 15)   # この時刻以降にチェックを行う
+ACTIVE_START = dtime(5, 55)   # 通常の日は、この時刻以降にチェックを行う
+ACTIVE_START_DAY10 = dtime(5, 15)   # 毎月10日(翌月分の公開日)
+ACTIVE_START_DAY11 = dtime(4, 50)   # 毎月11日
 
 # 今回の実行で、カレンダーの日付ヘッダとして読み取れた一番遠い日付
 COVERED_UNTIL = None
 
 
 def is_within_active_hours() -> bool:
-    """日本時間で 06:15〜24:00(実質、夜だけ休む)かどうか"""
-    now_jst = datetime.now(JST).time()
-    return now_jst >= ACTIVE_START
+    """日本時間で、その日の開始時刻〜24:00(夜だけ休む)かどうか"""
+    now = datetime.now(JST)
+    if now.day == 10:
+        start = ACTIVE_START_DAY10
+    elif now.day == 11:
+        start = ACTIVE_START_DAY11
+    else:
+        start = ACTIVE_START
+    return now.time() >= start
 
 
 LINE_CHANNEL_TOKEN = os.environ.get("LINE_CHANNEL_TOKEN")
@@ -429,7 +437,7 @@ def matches_watch_conditions(slot: dict) -> bool:
 
 def main():
     if not is_within_active_hours():
-        print("[情報] 現在は監視対象外の時間帯(00:00〜06:15)のため、チェックをスキップします。")
+        print("[情報] 現在は監視対象外の時間帯(夜間〜開始時刻前)のため、チェックをスキップします。")
         return
 
     today = date.today()
